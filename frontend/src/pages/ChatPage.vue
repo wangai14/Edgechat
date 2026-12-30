@@ -17,7 +17,7 @@ import PinnedMessageBar from '../components/chat/PinnedMessageBar.vue';
 import RoomBridgeNotice from '../components/chat/RoomBridgeNotice.vue';
 import PublicGroupDiscovery from '../components/chat/PublicGroupDiscovery.vue';
 import UiAvatar from '../components/ui/Avatar.vue';
-import LanguageSwitch from '../components/ui/LanguageSwitch.vue';
+import HeaderPreferences from '../components/ui/HeaderPreferences.vue';
 import { useActiveRoom } from '../composables/useActiveRoom.js';
 import { useBrowserNotifications } from '../composables/useBrowserNotifications.js';
 import { useChatRoom } from '../composables/useChatRoom.js';
@@ -159,12 +159,12 @@ function handleRoomAccessRevoked(room) {
 }
 
 const {
-  messages, pinnedMessage, highlightedMessageId, loading, wsStatus, composerText, pendingAttachments, sending,
+  messages, pinnedMessage, highlightedMessageId, loading, refreshing, refreshFailed, wsStatus, composerText, pendingAttachments, sending,
   messagesEl,
 	  loadMessages, activateRoom, deactivateRoom, pauseRoom, disconnectSocket, sendMessage, sendVoiceMessage, deleteMessage,
 	  pinMessage, unpinMessage, revealPinnedMessage,
 	  revealMessage,
-  uploadAttachment, clearAttachment, retryAttachment, loadOlder
+  uploadAttachment, clearAttachment, retryAttachment, retryMessage, loadOlder
 } = useChatRoom({
   activeRoom,
   session,
@@ -660,7 +660,7 @@ watch(
                 <line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/>
               </svg>
             </button>
-            <LanguageSwitch class="mobile-language-switch" />
+            <HeaderPreferences class="mobile-language-switch" />
           </div>
         </div>
 
@@ -788,7 +788,7 @@ watch(
               <Settings :size="19" aria-hidden="true" />
               <span>{{ t('chat.groupSettings') }}</span>
             </button>
-            <LanguageSwitch class="chat-header__language-switch" />
+            <HeaderPreferences class="chat-header__language-switch" />
           </div>
         </header>
 
@@ -801,10 +801,14 @@ watch(
           @unpin="unpinMessage(pinnedMessage.id)"
         />
 
+        <div v-if="refreshing || refreshFailed" class="messages-refresh-status" role="status">
+          <span>{{ refreshing ? t('common.refreshing') : t('chat.refreshFailed') }}</span>
+          <button v-if="refreshFailed" type="button" @click="loadMessages()">{{ t('common.retry') }}</button>
+        </div>
         <section ref="messagesEl" class="chat-messages">
-          <button v-if="messages.length" type="button" class="load-more-btn" @click="loadOlder">{{ t('chat.loadEarlier') }}</button>
-          <div v-if="loading" class="messages-hint">{{ t('chat.loadingMessages') }}</div>
-          <div v-else-if="!messages.length" class="messages-hint">{{ t('chat.noMessages') }}</div>
+          <button v-if="messages.length" type="button" class="load-more-btn" :disabled="loading" @click="loadOlder">{{ t('chat.loadEarlier') }}</button>
+          <div v-if="loading && !refreshing" class="messages-hint">{{ t('chat.loadingMessages') }}</div>
+          <div v-else-if="!messages.length && !loading && !refreshFailed" class="messages-hint">{{ t('chat.noMessages') }}</div>
 
           <MessageList
             :messages="messages"
@@ -812,6 +816,7 @@ watch(
             :is-direct="activeRoom.kind === 'dm'"
             :highlighted-message-id="highlightedMessageId"
             @profile="openSenderProfile"
+            @retry="retryMessage"
             @reveal="revealMessage"
             @contextmenu="openMessageContextMenu"
             @long-press="startMessageLongPress"
@@ -856,7 +861,7 @@ watch(
       </template>
 
       <div v-else class="chat-empty">
-        <LanguageSwitch class="chat-empty__language-switch" />
+        <HeaderPreferences class="chat-empty__language-switch" />
         <div class="empty-content">
           <div class="empty-brand">
             <MessageCircle :size="36" :stroke-width="1.5" aria-hidden="true" />
@@ -987,7 +992,7 @@ watch(
   height: var(--chat-viewport-height, 100dvh);
   min-height: 100dvh;
   overflow: hidden;
-  background: var(--chat-canvas);
+  background: var(--site-background, var(--chat-canvas));
   color: var(--chat-ink);
   font-family: var(--chat-font);
   letter-spacing: normal;
@@ -1262,7 +1267,7 @@ watch(
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--chat-canvas);
+  background: var(--site-background, var(--chat-canvas));
 }
 
 .chat-header {
@@ -1304,15 +1309,6 @@ watch(
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-}
-
-.chat-header__language-switch {
-  width: var(--chat-control);
-  min-width: var(--chat-control);
-  height: var(--chat-control);
-  border: 0;
-  background: transparent;
-  box-shadow: none;
 }
 
 .chat-header__button {
@@ -1439,6 +1435,27 @@ watch(
   padding: 64px 24px;
   color: var(--chat-subtle);
   font-size: 14px;
+}
+
+.messages-refresh-status {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 12px;
+  color: var(--chat-subtle);
+  font-size: 12px;
+}
+
+.messages-refresh-status button {
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--chat-ink);
+  font: inherit;
+  cursor: pointer;
 }
 
 .chat-empty {
@@ -1603,7 +1620,7 @@ watch(
   }
 
   .mobile-language-switch {
-    display: inline-grid;
+    display: inline-flex;
   }
 
   .chat-header {
@@ -1667,12 +1684,7 @@ watch(
   }
 
   .chat-header__language-switch {
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-    border: 0;
-    border-radius: 50%;
-    background: transparent;
+    gap: 2px;
   }
 
   .chat-messages {
@@ -1701,16 +1713,19 @@ watch(
   }
 }
 
+@media (max-width: 424px) {
+  /* 只压缩偏好按钮和间距，返回、成员管理等主要操作保留 44px 触控区。 */
+  .chat-header {
+    --preference-width: 38px;
+    gap: 4px;
+  }
+}
+
 @media (max-width: 380px) {
   .chat-header__avatar,
   .chat-header__status {
     display: none;
   }
-
-  .chat-header {
-    gap: 4px;
-  }
-
 }
 
 @media (prefers-reduced-motion: reduce) {
